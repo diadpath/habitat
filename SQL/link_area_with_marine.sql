@@ -27,7 +27,7 @@ BEGIN
             'SELECT %L AS schema_name, rs.* FROM %I.riversegments rs',
             s, s
         ),
-        E'\nUNION ALL\n'
+        E'\nUNION \n'
     )
     INTO v_sql
     FROM unnest(p_schemas) AS s;
@@ -52,25 +52,69 @@ BEGIN
     );
 END;
 $$;
-
+/*
 WITH z as(
 SELECT array_agg(table_schema) schemas
 FROM information_schema.tables
 WHERE table_name = 'riversegments'
 )
 SELECT z.schemas FROM z
+*/
 SELECT ref.create_riversegments_mv(ARRAY['h_barents','h_adriatic','h_biscayiberian','h_medwest','h_celtic','h_baltic22to26',
 'h_southatlantic','h_southmedcentral','h_southmedeast','h_southmedwest','h_svalbard','h_baltic30to31',
 'h_baltic27to29_32','h_blacksea','h_iceland','h_medcentral','h_medeast','h_norwegian','h_nseanorth',
 'h_nseasouth','h_nseauk'])
 
-ALTER MATERIALIZED VIEW "ref".mv_riversegments RENAME TO riversegments;
+ALTER MATERIALIZED VIEW "ref".riversegments RENAME TO riversegments_raw;
 
-CREATE INDEX riversegments_schema_idx
-    ON ref.riversegments(schema_name);
+ALTER MATERIALIZED VIEW "ref".riversegments_raw OWNER TO diaspara_admin;
 
-CREATE INDEX riversegments_geom_idx
+CREATE MATERIALIZED VIEW "ref".riversegments AS SELECT DISTINCT ON (hyriv_id) *
+    FROM "ref".riversegments_raw; --690088
+
+    
+
+
+
+CREATE INDEX ref_riversegments_geom_idx
     ON ref.riversegments USING gist(geom);
+
+CREATE UNIQUE INDEX idx_hyriv_id_pkey 
+      ON "ref".riversegments(hyriv_id);
+
+
+-- find duplicated entries
+
+
+SELECT * FROM h_baltic22to26.riversegments r1
+     JOIN h_nseasouth.riversegments r2  ON
+     r1.hyriv_id = r2.hyriv_id;
+
+-- remove from north
+DELETE FROM h_nseasouth.riversegments WHERE hyriv_id = 20233702; --1
+
+DELETE FROM h_baltic22to26.riversegments WHERE hyriv_id IN 
+(SELECT r1.hyriv_id FROM h_baltic22to26.riversegments r1
+     JOIN h_nseasouth.riversegments r2  ON
+     r1.hyriv_id = r2.hyriv_id); --7
+     
+-- other duplicated entries
+--     THERE ARE A LOT I CAN'T FIX IT !!!
+-- see ticket 1 diadpath
+WITH duplicates AS (
+  SELECT hyriv_id,
+         COUNT(*) AS n
+  FROM "ref".riversegments
+  GROUP BY hyriv_id
+  HAVING COUNT(*) > 1
+  ORDER BY n DESC
+)
+  SELECT count(*), schema_name FROM 
+  "ref".riversegments r
+  JOIN duplicates du ON du.hyriv_id = r.hyriv_id 
+  GROUP BY schema_name;
+;     
+     
 
 -- REFRESH MATERIALIZED VIEW ref.riversegments;
 CREATE INDEX riversegments_baltic_geom_idx ON tempo.riversegments_baltic USING gist(geom);
@@ -208,6 +252,8 @@ AND taa.are_name IS NULL; --61
 COMMIT;
 
 
+-- 
+
 SELECT * FROM  "ref".tr_rivernames_riv
 
 
@@ -219,7 +265,8 @@ UPDATE refnas.tr_area_are SET are_name = riv_rivername FROM riv WHERE riv.are_id
 
 /*
  * First join the hydroshed river common table to get the distance to the sea
- * order by dist to get the 
+ * order by dist to get the closest point
+ * then join again with area
  */
 
 
@@ -229,54 +276,116 @@ WITH subg AS (
 SELECT 
 hyriv_id,
 id,
-st_distance(g.geom::geography, ri.geom::geography) AS dist
+st_distance(g.geom::geography, ri.geom::geography) AS dist,
+ri.geom::geography && g.geom::geography AS match
 FROM subg g
 JOIN ref.riversegments as ri
 ON ST_Dwithin(ri.geom::geography, g.geom::geography, 5000)
 ORDER BY dist
 
 
+DROP TABLE IF EXISTS refnas.temp_buffer_graeme_3035;
+CREATE TABLE refnas.temp_buffer_graeme_3035 AS (
+  SELECT 
+  id,
+  ices_stock,
+  ices_sto_1,
+  rivername,
+  ices_index,
+  nasco_rive,
+  st_transform(geom, 3035) geom,
+  st_buffer(st_transform(geom, 3035), 1000) AS geom_buffer
+ FROM janis.rivers_db_graeme); --2372
+ 
+ CREATE INDEX idx_temp_buffer_graeme_3035_geom 
+ ON  refnas.temp_buffer_graeme_3035 
+ USING GIST(geom);
+ 
 
-
-DROP TABLE IF EXISTS temp_refnas_nasco_rivers;
-CREATE TABLE temp_refnas_nasco_rivers AS(
-WITH proj AS(
-SELECT 
-id,
-ices_stock,
-ices_sto_1,
-rivername,
-ices_index,
-nasco_rive,
-hyriv_id,
-dist_dn_km,
-st_distance(g.geom::geography, ri.geom::geography) AS dist
-FROM janis.rivers_db_graeme g
-INNER JOIN
-ref.riversegments as ri 
-ON (ST_Dwithin(ri.geom::geography, g.geom::geography, 5000)
-AND ri.geom::geography && g.geom::geography) 
-ORDER BY id, dist
+ 
+-- this will use the buffer for intersection 
+ -- && can be used and be efficient there because of the buffer.
+ -- I'm getting the area code from the spatial intersect, as the id of the 
+ -- is an autoincrement  e.g. so I don't really have a link. nextval('refnas.seq') AS riv_id
+ -- I can't use the river name some values are duplicated
+DROP TABLE IF EXISTS refnas.temp_refnas_nasco_rivers;
+CREATE TABLE refnas.temp_refnas_nasco_rivers AS(
+WITH
+proj AS(
+  SELECT 
+  id,
+  ices_stock,
+  ices_sto_1,
+  rivername,
+  ices_index,
+  nasco_rive,
+  hyriv_id,
+  dist_dn_km,
+  st_distance(g.geom, st_transform(ri.geom, 3035)) AS dist,
+  g.geom
+  FROM refnas.temp_buffer_graeme_3035 g
+  INNER JOIN  ref.riversegments as ri
+  ON  st_transform(ri.geom, 3035) && g.geom_buffer 
+  -- this allows for a quick lowering of the number of rows
+  -- using && without the buffer left many rivers out as && requires a bbox intersection
+  WHERE ST_Dwithin(st_transform(ri.geom, 3035), g.geom, 2000)
+  ORDER BY id, dist
 ),
-join_area AS (
-SELECT DISTINCT ON (id) *  FROM proj
-LEFT JOIN refnas.tr_rivernames_riv ON riv_id = id
-ORDER BY id, riv_are_code, dist_dn_km)
-
-
-SELECT * FROM join_area); -- 412 2 m 16
-
-SELECT * FROM temp_refnas_nasco_rivers
-
-WITH riv AS (
-SELECT are_id, riv_rivername, are_name FROM refbast.tr_area_are are 
-INNER JOIN "ref".tr_rivernames_riv ON 
-riv_are_code = are_code
-WHERE riv_rivername != are_name
+-- here we only keep the closest segment
+ukproj AS (
+  SELECT DISTINCT ON (id) *  FROM proj
+),
+area_river AS(
+  SELECT are_id,
+  are_code,
+  st_transform(geom_polygon, 3035) AS geom
+  FROM refnas.tr_area_are ar 
+  WHERE are_lev_code = 'River'
+),
+join_area_river AS(
+  SELECT 
+  id,
+  ices_stock,
+  ices_sto_1,
+  rivername,
+  ices_index,
+  nasco_rive,
+  hyriv_id,
+  dist_dn_km,  
+  u.geom
+  are_id,
+  are_code FROM area_river a
+  JOIN ukproj u ON
+  st_intersects(u.geom, a.geom)
 )
-UPDATE refnas.tr_area_are SET are_name = riv_rivername FROM riv WHERE riv.are_id = tr_area_are.are_id; --1220
 
--- this is wrong
+SELECT * FROM join_area_river); -- 1342
+
+
+-- this will update, it will work because are_code is unique
+
+WITH ord AS (
+SELECT * FROM refnas.temp_refnas_nasco_rivers
+ORDER BY are_code, dist_dn_km),
+     uk AS (
+SELECT DISTINCT ON (are_code) are_code, rivername
+FROM ord)
+UPDATE refnas.tr_area_are SET are_name = rivername 
+FROM uk WHERE uk.are_code = tr_area_are.are_code; --645
+
+
+
+WITH ord AS (
+SELECT * FROM refnas.temp_refnas_nasco_rivers
+ORDER BY are_code, dist_dn_km),
+     uk AS (
+SELECT DISTINCT ON (are_code) are_code, rivername
+FROM ord)
+SELECT are_name, are_lev_code, rivername FROM  refnas.tr_area_are 
+Join uk on uk.are_code = tr_area_are.are_code
+WHERE are_name = 'Adour';
+
+
 
 
 
