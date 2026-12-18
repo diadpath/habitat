@@ -5112,3 +5112,40 @@ SELECT are_id,are_are_id, are_code,are_lev_code,are_ismarine, are_name FROM  ref
   where are_lev_code = 'Regional' ;  
 
 UPDATE refeel.tr_area_are SET are_name = are_code WHERE are_lev_code = 'Regional';
+
+
+-- 27.7.d and 27.7.e missing at division level
+-- There is no subdivision
+
+SELECT * FROM refeel.tr_area_are WHERE are_lev_code = 'Division'
+SELECT * FROM refeel.tr_area_are WHERE are_id =47 ; -- OK 47 48 missing
+SELECT * FROM refeel.tr_area_are WHERE are_id =46 ;
+INSERT INTO refeel.tr_area_are
+(are_id, are_are_id, are_code, are_lev_code, are_wkg_code, are_ismarine, are_name, geom_polygon)
+SELECT 
+47,
+18, 
+fia_code, 
+'Division', 
+'WGEEL',
+TRUE,
+fia_name,
+geom 
+FROM "ref".tr_fishingarea_fia
+WHERE fia_code = '27.7.d'
+; --1
+
+INSERT INTO refeel.tr_area_are
+(are_id, are_are_id, are_code, are_lev_code, are_wkg_code, are_ismarine, are_name, geom_polygon)
+SELECT 
+48,
+18, 
+fia_code, 
+'Division', 
+'WGEEL',
+TRUE,
+fia_name,
+geom 
+FROM "ref".tr_fishingarea_fia
+WHERE fia_code = '27.7.e'
+; --1
