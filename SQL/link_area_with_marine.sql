@@ -385,13 +385,166 @@ SELECT are_name, are_lev_code, rivername FROM  refnas.tr_area_are
 Join uk on uk.are_code = tr_area_are.are_code
 WHERE are_name = 'Adour';
 
+-- Updates the name from WGNAS TO WGEEL
+
+SELECT * FROM refeel.tr_area_are WHERE are_lev_code = 'River' AND are_name IS NOT NULL; --no lines
+
+SELECT eel.are_id AS eel_are_id, eel.are_code eel_are_code, nas.are_name 
+FROM refeel.tr_area_are eel
+JOIN refnas.tr_area_are nas ON (nas.are_code = eel.are_code)
+ WHERE eel.are_lev_code = 'River'
+ AND nas.are_name IS NOT NULL; --670
+ 
+WITH nas_names AS (
+SELECT eel.are_id AS eel_are_id, eel.are_code eel_are_code, nas.are_name 
+FROM refeel.tr_area_are eel
+JOIN refnas.tr_area_are nas ON (nas.are_code = eel.are_code)
+ WHERE eel.are_lev_code = 'River'
+ AND nas.are_name IS NOT NULL)
+ UPDATE refeel.tr_area_are SET are_name = nas_names.are_name
+ FROM nas_names
+ WHERE are_id = eel_are_id; --670 names from WGNAS
+ 
+WITH bast_names AS (
+SELECT eel.are_id AS eel_are_id, eel.are_code eel_are_code, bast.are_name 
+FROM refeel.tr_area_are eel
+JOIN refbast.tr_area_are bast ON (bast.are_code = eel.are_code)
+ WHERE eel.are_lev_code = 'River'
+ AND bast.are_name IS NOT NULL)
+ UPDATE refeel.tr_area_are SET are_name = bast_names.are_name
+ FROM bast_names
+ WHERE are_id = eel_are_id; --76 names from WGBAST
+ 
+ -- setting the rest of river names for eel.
+
+ -- first test, get basins of a certain size
+SELECT 
+  river_group, 
+  CASE
+    WHEN river_name ~ '^NA_[0-9]+$' THEN NULL
+    ELSE
+  initcap(
+      lower(
+          regexp_replace(river_name, '_[0-9]+$', '')
+      )
+  ) END AS river_name,
+  is_transboundary
+  outlet_country,
+  catchment_countries,
+  drn_data_origin,
+  st_centroid(geom) AS center,
+  st_area(geom)/10^6 AS area
+FROM habitat_amber.amber_h1_catchments_euhydro
+WHERE st_area(geom)/10^6> 1000
+AND river_name ilike '%Vilaine%'
+ 
+-- SELECT the center of EU hydro  removing unwanted river codes
+-- Where the surface of the basin > 10000 km2
+-- I ended up not using this one as the names are quite ugly
+WITH ee AS ( 
+SELECT 
+  river_group, 
+  initcap(
+      lower(
+          regexp_replace(river_name, '_[0-9]+$', '')
+      )
+  )  AS river_name, 
+  drn_data_origin,
+  st_centroid(geom) AS center,
+  st_area(geom)/10^6 AS area
+FROM habitat_amber.amber_h1_catchments_euhydro
+WHERE st_area(geom)/10^6> 10000
+AND NOT river_name ~ '^NA_[0-9]+$' 
+),
+-- SELECT the center of area from wgeel where river
+-- and name does not yet exists
+-- cast to 3035 and join as it is a multi and the center is just in one of the subbasins otherwise
+-- Where the surface of the basin > 10000 km2
+area AS (
+  SELECT 
+  are_id,
+  are_code,
+  are_name,
+  st_union(st_transform(geom_polygon,3035)) geom_polygon,
+  st_centroid(st_union(st_transform(geom_polygon,3035))) center,
+  st_area(st_transform(geom_polygon,3035))
+  FROM refeel.tr_area_are 
+  WHERE st_area(st_transform(geom_polygon,3035)) > 10000
+  AND are_lev_code = 'River'
+  AND are_name IS NULL
+  group by(are_id)
+ ), 
+ -- the cross join lateral uses both the closest distance
+ -- but also a dwithin to avoid projecting from too far
+ j AS (
+ SELECT 
+ * 
+ FROM ee 
+ CROSS JOIN LATERAL (
+   SELECT area.*
+   FROM area 
+   WHERE st_dwithin(area.center, ee.center, 100000)
+   ORDER BY area.center <-> ee.center
+   LIMIT 1) area  
+) 
+SELECT * FROM j
+WHERE river_name !~'%\_%'
+
+
+
+-- Using the ccm is probably better
+
+WITH area AS (
+  SELECT 
+  are_id,
+  are_code,
+  are_name,
+  st_union(st_transform(geom_polygon,3035)) geom,
+  st_area(st_transform(geom_polygon,3035))/10^6 AS area_km2
+  FROM refeel.tr_area_are 
+  WHERE st_area(st_transform(geom_polygon,3035))/10^6 > 100
+  AND are_lev_code = 'River'
+  AND are_name IS NULL
+  group by(are_id)
+ ) ,
+jj AS(
+SELECT DISTINCT ON (a.are_id)
+    a.*,
+    r.int_name AS name
+FROM area  a
+JOIN ccm21.namedrivers r
+    ON ST_Intersects(a.geom, r.the_geom)
+ORDER BY    
+    a.are_id,
+    ST_Length(
+        ST_Intersection(a.geom, r.the_geom)     
+    ) DESC
+),
+kk AS (
+select DISTINCT ON (name) *
+   FROM jj
+   ORDER BY 
+    name, 
+    area_km2 DESC)
+UPDATE refeel.tr_area_are aa SET are_name = name
+FROM kk 
+WHERE aa.are_name IS NULL
+AND aa.are_id = kk.are_id; --288
+
+SELECT * FROM refeel.tr_area_are WHERE are_lev_code = 'River' 
+GROUP BY are_id
+ORDER BY st_area(st_union(geom_polygon)) 
+DESC
+;
+
+SELECT * FROM ref.tr_area_are WHERE are_lev_code = 'River' 
+AND are_name  IS NOT NULL;
+    
 
 
 
 
-
--- Get the EU hydro name
-
+ 
 WITH jj AS(
 SELECT are_code, are_name, euhr.nametext_eu_hydro AS eu_hydro_name, riv_rivername  FROM refbast.tr_area_are as are 
 JOIN habitat_amber.amber_drn_eu_hydro_rivers euhr 
@@ -405,16 +558,92 @@ SELECT count(*) AS N,
 are_code, are_name, eu_hydro_name, riv_rivername
 FROM jj
 GROUP BY are_code, are_name, eu_hydro_name, riv_rivername)
-SELECT * FROM cc ORDER BY are_code, n desc
+SELECT * FROM cc ORDER BY are_code, n DESC
 
 
 
+DROP MATERIALIZED VIEW IF EXISTS refeel.tr_area_are_3035;
+CREATE MATERIALIZED VIEW refeel.tr_area_are_3035 AS
+SELECT
+    are_id,
+    are_name,
+    are_code,
+    ST_makevalid(ST_Transform(geom_polygon, 3035)) AS geom
+FROM refeel.tr_area_are
+WHERE are_lev_code = 'River'; --532
 
-SELECT * FROM ref.tr_area_are are 
-JOIN "ref".riversegments
-ON are.are_code::integer = riv.hybas_l12
-WHERE NOT  are_ismarine
-AND are_lev_code = 'River_section'
+CREATE INDEX tmp_are_gix
+    ON refeel.tr_area_are_3035 USING GIST (geom);--6261
+    
+-- I have a multigeometry
+-- ST_NumGeometries(geom) gets the number of LineStrings.
+-- ST_GeometryN() extracts the last LineString.
+-- ST_EndPoint() returns its last point.
+
+    
+CREATE TABLE refeel.join_area_id_marine AS(
+-- get the point closest to the sea. We have multi hend the st_geometryN
+-- here we assume the rivers are nicely enough oriented
+-- next_down = 0 means an estuary
+WITH downstream_points AS(   
+  SELECT 
+  DISTINCT ON (are_id)
+  are_id,
+  are_code,
+  are_name,
+  ST_EndPoint(
+      ST_GeometryN(rs.geom, ST_NumGeometries(rs.geom))
+  ) geom
+  FROM refeel.tr_area_are a
+  JOIN "ref".riversegments rs ON rs.hybas_l12::TEXT = a.are_code
+  WHERE next_down = 0
+  AND are_lev_code = 'River'
+),
+-- get subdivision level ... more detailed but not covering everything
+sub AS (
+  SELECT * FROM refeel.tr_area_are 
+  WHERE are_lev_code = 'Subdivision'
+),
+-- get division level
+div AS (
+  SELECT * FROM refeel.tr_area_are 
+  WHERE are_lev_code = 'Division'
+),
+-- UNION the join using subdivision and division level
+ff AS(
+  SELECT 
+  dp.*,
+  sub.are_code AS marine_code,
+  'Subdivision' AS joined_level
+  FROM downstream_points dp
+  LEFT JOIN LATERAL (
+      SELECT m.*
+      FROM sub m
+      ORDER BY m.geom_polygon <-> dp.geom
+      LIMIT 1
+  ) sub ON TRUE
+  UNION ALL
+  SELECT 
+  dp.*,
+  sub.are_code AS marine_code,
+  'Division' AS joined_level
+  FROM downstream_points dp
+  LEFT JOIN LATERAL (
+      SELECT m.*
+      FROM div m
+      ORDER BY m.geom_polygon <-> dp.geom
+      LIMIT 1
+  ) sub ON TRUE
+)
+-- Finally choose the best from div and subdiv
+SELECT DISTINCT ON (are_id)
+*
+FROM ff
+ORDER BY are_id, joined_level DESC -- subdivision then division
+
+); --6233
+
+
 
 
 

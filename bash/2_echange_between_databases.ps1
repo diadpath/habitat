@@ -1,0 +1,3 @@
+psql --dbname=postgresql://${env:usermercure}:${env:passmercure}@${env:hostmercureinternal}/diaspara -c "create schema ccm21";
+# save the content of the talb ccm21.namedriver
+pg_dump --dbname=postgresql://${env:usermercure}:${env:passmercure}@${env:hostmercureinternal}/eda2.3 --table ccm21.namedrivers  | psql --dbname=postgresql://${env:usermercure}:${env:passmercure}@${env:hostmercureinternal}/diaspara
