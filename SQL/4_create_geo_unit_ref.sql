@@ -5149,3 +5149,6 @@ geom
 FROM "ref".tr_fishingarea_fia
 WHERE fia_code = '27.7.e'
 ; --1
+
+
+SELECT * FROM refeel.tr_area_are WHERE are_id = 1748;

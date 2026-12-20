@@ -63,6 +63,10 @@ R/_extensions/*
 R/assets/*
 credentials.yml
 
+# all exported gis objects
+
+gis/
+
 # parquet dump
 Duckdb/*.parquet
 Duckdb/*.db

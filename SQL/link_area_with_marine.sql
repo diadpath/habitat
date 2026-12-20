@@ -580,7 +580,7 @@ CREATE INDEX tmp_are_gix
 -- ST_GeometryN() extracts the last LineString.
 -- ST_EndPoint() returns its last point.
 
-    
+DROP TABLE IF EXISTS refeel.join_area_id_marine;
 CREATE TABLE refeel.join_area_id_marine AS(
 -- get the point closest to the sea. We have multi hend the st_geometryN
 -- here we assume the rivers are nicely enough oriented
@@ -602,46 +602,56 @@ WITH downstream_points AS(
 -- get subdivision level ... more detailed but not covering everything
 sub AS (
   SELECT * FROM refeel.tr_area_are 
-  WHERE are_lev_code = 'Subdivision'
+  WHERE are_lev_code in('Subdivision')
 ),
--- get division level
+
 div AS (
   SELECT * FROM refeel.tr_area_are 
-  WHERE are_lev_code = 'Division'
+  WHERE are_lev_code in('Division')
 ),
+
 -- UNION the join using subdivision and division level
 ff AS(
   SELECT 
   dp.*,
   sub.are_code AS marine_code,
-  'Subdivision' AS joined_level
+  are_lev_code AS joined_level,
+  dist
   FROM downstream_points dp
   LEFT JOIN LATERAL (
-      SELECT m.*
+      SELECT m.*,
+      st_distance(m.geom_polygon,dp.geom) as dist
       FROM sub m
       ORDER BY m.geom_polygon <-> dp.geom
       LIMIT 1
-  ) sub ON TRUE
-  UNION ALL
+  ) sub ON TRUE  
+  UNION
   SELECT 
   dp.*,
   sub.are_code AS marine_code,
-  'Division' AS joined_level
+  are_lev_code AS joined_level,
+  dist
   FROM downstream_points dp
   LEFT JOIN LATERAL (
-      SELECT m.*
+      SELECT m.*,
+      st_distance(m.geom_polygon,dp.geom) as dist
       FROM div m
       ORDER BY m.geom_polygon <-> dp.geom
       LIMIT 1
-  ) sub ON TRUE
+  ) sub ON TRUE  
 )
 -- Finally choose the best from div and subdiv
 SELECT DISTINCT ON (are_id)
 *
 FROM ff
-ORDER BY are_id, joined_level DESC -- subdivision then division
+ORDER BY are_id,
+   CASE WHEN dist <0.1 AND joined_level = 'Subdivision' THEN 1
+        WHEN dist <0.1 AND joined_level = 'Division' THEN 2
+        WHEN dist >=0.1 AND joined_level = 'Subdivision' THEN 3
+        ELSE 4 END
+-- if less that 0.1 degree use subdivision otherwise use division
 
-); --6233
+); --6233 7m40
 
 
 
